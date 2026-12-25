@@ -8,11 +8,11 @@ on:
         type: string
         required: true
       confirmation:
-        description: 'Type @supermacaw/n8n-nodes-supermacaw@X.Y.Z to publish publicly'
+        description: 'Type @supermacaw/n8n-nodes-supermacaw@X.Y.Z to publish or create a public placeholder.'
         type: string
         required: true
       authentication:
-        description: 'Use trusted publishing. Bootstrap is exclusively for the first release.'
+        description: 'Trusted publishes directly. Bootstrap stages 0.1.0 for npm approval and creates a public placeholder.'
         type: choice
         options: [trusted, bootstrap]
         default: trusted
@@ -108,8 +108,9 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$VERSION" == 0.1.0 ]]
+          node -e "const [major,minor] = process.argv[1].split('.').map(Number); if (!(major > 11 || major === 11 && minor >= 15)) throw Error('Staging requires npm 11.15.0 or later')" "$(npm --version)"
           [[ "$(curl --proto '=https' --silent --show-error --max-time 15 --output /dev/null --write-out '%{http_code}' 'https://registry.npmjs.org/@supermacaw%2fn8n-nodes-supermacaw')" == 404 ]]
-      - name: Publish first version with the protected environment secret
+      - name: Stage the first version for npm maintainer approval
         if: inputs.authentication == 'bootstrap'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
@@ -117,4 +118,9 @@ jobs:
         run: |
           set -euo pipefail
           [[ -n "$NODE_AUTH_TOKEN" ]]
-          npm publish "./supermacaw-n8n-nodes-supermacaw-$VERSION.tgz" --access public --provenance --ignore-scripts --registry=https://registry.npmjs.org/
+          if ! npm stage publish "./supermacaw-n8n-nodes-supermacaw-$VERSION.tgz" --access public --provenance --ignore-scripts --registry=https://registry.npmjs.org/ >/dev/null 2>&1; then
+            echo "::error::Staging failed. Check npm for a pending version before retrying. Verify scope access and the stage-only environment secret."
+            exit 1
+          fi
+          echo "Staged for review. Revoke the temporary token and compare the npm SHASUM before approving with 2FA."
+          sha1sum "supermacaw-n8n-nodes-supermacaw-$VERSION.tgz"
