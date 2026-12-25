@@ -1,0 +1,120 @@
+name: Release connector
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version on the reviewed vX.Y.Z tag, without the v'
+        type: string
+        required: true
+      confirmation:
+        description: 'Type @supermacaw/n8n-nodes-supermacaw@X.Y.Z to publish publicly'
+        type: string
+        required: true
+      authentication:
+        description: 'Use trusted publishing. Bootstrap is exclusively for the first release.'
+        type: choice
+        options: [trusted, bootstrap]
+        default: trusted
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: supermacaw-n8n-npm
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'heyalizaid/n8n-nodes-supermacaw' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      sha512: ${{ steps.pack.outputs.sha512 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Match the selected version and reviewed tag to this main commit
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+          AUTH: ${{ inputs.authentication }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$CONFIRMATION" == "@supermacaw/n8n-nodes-supermacaw@$VERSION" ]]
+          [[ "$AUTH" == trusted || ( "$AUTH" == bootstrap && "$VERSION" == 0.1.0 ) ]]
+          [[ "$(node -p 'require("./package.json").version')" == "$VERSION" ]]
+          [[ "$(git rev-parse "refs/tags/v$VERSION^{commit}")" == "$GITHUB_SHA" ]]
+          [[ "$(git rev-parse origin/main)" == "$GITHUB_SHA" ]]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+      - run: npm run lint
+      - id: pack
+        run: npm run check:package
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reviewed-package
+          path: artifacts/supermacaw-n8n-nodes-supermacaw-${{ inputs.version }}.tgz
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ inputs.version }}
+      NPM_CONFIG_LOGLEVEL: error
+      NPM_CONFIG_LOGS_MAX: 0
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: reviewed-package
+          digest-mismatch: error
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+          registry-url: ${{ inputs.authentication == 'bootstrap' && 'https://registry.npmjs.org/' || '' }}
+      - name: Check the exact archive from the unprivileged job
+        shell: bash
+        env:
+          EXPECTED: ${{ needs.verify.outputs.sha512 }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED" =~ ^[0-9a-f]{128}$ ]]
+          printf '%s  %s\n' "$EXPECTED" "supermacaw-n8n-nodes-supermacaw-$VERSION.tgz" | sha512sum --check --strict
+          node -e "const [major,minor,patch] = process.argv[1].split('.').map(Number); if (!(major > 11 || major === 11 && (minor > 5 || minor === 5 && patch >= 1))) process.exit(1)" "$(npm --version)"
+      - name: Publish with npm trusted publishing
+        if: inputs.authentication == 'trusted'
+        run: npm publish "./supermacaw-n8n-nodes-supermacaw-$VERSION.tgz" --access public --provenance --ignore-scripts --registry=https://registry.npmjs.org/
+      - name: Bootstrap only an unpublished package
+        if: inputs.authentication == 'bootstrap'
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" == 0.1.0 ]]
+          [[ "$(curl --proto '=https' --silent --show-error --max-time 15 --output /dev/null --write-out '%{http_code}' 'https://registry.npmjs.org/@supermacaw%2fn8n-nodes-supermacaw')" == 404 ]]
+      - name: Publish first version with the protected environment secret
+        if: inputs.authentication == 'bootstrap'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ -n "$NODE_AUTH_TOKEN" ]]
+          npm publish "./supermacaw-n8n-nodes-supermacaw-$VERSION.tgz" --access public --provenance --ignore-scripts --registry=https://registry.npmjs.org/

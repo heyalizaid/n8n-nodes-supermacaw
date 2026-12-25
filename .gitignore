@@ -1,0 +1,10 @@
+node_modules/
+dist/
+artifacts/
+*.tgz
+*.zip
+*.log
+*.tsbuildinfo
+.env*
+.npmrc
+.DS_Store
